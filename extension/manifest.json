@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "SesYol — Sekme Ses Yönlendirici",
+  "version": "0.1.0",
+  "description": "Aynı tarayıcıdaki farklı sekmeleri ayrı kulaklıklara yönlendirir veya tek sekmeyi iki çıkışa aynalar.",
+  "icons": {
+    "16": "icon-16.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "permissions": ["tabs", "scripting", "storage"],
+  "host_permissions": [
+    "<all_urls>",
+    "http://127.0.0.1:47821/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "SesYol",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon-16.png",
+      "48": "icon-48.png",
+      "128": "icon-128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ]
+}
