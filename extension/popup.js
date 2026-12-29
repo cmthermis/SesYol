@@ -45,21 +45,25 @@ async function init() {
 
   let status = {};
   try {
-    status = (await chrome.tabs.sendMessage(tab.id, { type: "get_status" })) || {};
+    status = (await chrome.tabs.sendMessage(tab.id, { type: "get_status" }, { frameId: 0 })) || {};
   } catch {
     errEl.style.display = "block";
-    errEl.textContent = "Bu sekmede ses yönlendirme çalışmaz (sistem sayfası).";
+    errEl.textContent = "Bu sekmeye erişilemiyor. Normal bir siteyse sayfayı yenileyin (F5).";
     return;
   }
 
-  if (!status.labelsUnlocked) {
-    unlockBox.style.display = "block";
+  function showStatus(st) {
+    const error = st.outputError || st.mirrorError;
+    unlockBox.style.display = st.labelsUnlocked ? "none" : "block";
+    errEl.style.display = error ? "block" : "none";
+    errEl.textContent = error || "";
   }
-
-  if (status.mirrorError) {
-    errEl.style.display = "block";
-    errEl.textContent = status.mirrorError;
-  }
+  showStatus(status);
+  chrome.runtime.onMessage.addListener((msg, sender) => {
+    if (msg?.type === "sesyol_tab_status" && sender.tab?.id === tab.id && sender.frameId === 0) {
+      showStatus(msg.status);
+    }
+  });
 
   populateSelect(primary, devices, status.outputLabel, "Varsayılan (Sistem)");
   populateSelect(mirror, devices, status.mirrorLabel, "Kapalı (Tek çıkış)");
@@ -75,24 +79,15 @@ async function init() {
 
   mirror.addEventListener("change", async () => {
     const opt = mirror.selectedOptions[0];
-    const res = await chrome.tabs.sendMessage(tab.id, {
+    await chrome.tabs.sendMessage(tab.id, {
       type: "set_mirror",
       device_label: opt?.value || null,
       device_short: opt?.dataset?.short || null,
     });
-    if (res?.mirrorError) {
-      errEl.style.display = "block";
-      errEl.textContent = res.mirrorError;
-    } else {
-      errEl.style.display = "none";
-    }
   });
 
   unlockBtn.addEventListener("click", async () => {
-    const res = await chrome.tabs.sendMessage(tab.id, { type: "unlock_labels" });
-    if (res?.ok && res?.labelsUnlocked) {
-      unlockBox.style.display = "none";
-    }
+    await chrome.tabs.sendMessage(tab.id, { type: "unlock_labels" }, { frameId: 0 });
   });
 }
 

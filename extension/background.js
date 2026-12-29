@@ -1,5 +1,23 @@
 const BRIDGE = "http://127.0.0.1:47821";
 const tabState = new Map();
+const SAVED_KEYS = ["outputLabel", "outputShort", "mirrorLabel", "mirrorShort", "volume", "muted"];
+
+// Tarayıcı arka plan betiğini istediği an kapatabilir; seçimler oturum boyunca saklanır
+const ready = chrome.storage.session.get("sesyolTabs").then(({ sesyolTabs }) => {
+  for (const [id, saved] of Object.entries(sesyolTabs || {})) {
+    Object.assign(getOrInitState(id), saved);
+  }
+});
+
+function savedPart(st) {
+  return Object.fromEntries(SAVED_KEYS.map((k) => [k, st[k]]));
+}
+
+function persist() {
+  const sesyolTabs = {};
+  for (const [id, st] of tabState) sesyolTabs[id] = savedPart(st);
+  return chrome.storage.session.set({ sesyolTabs });
+}
 
 function detectBrowserName() {
   const ua = navigator.userAgent;
@@ -24,30 +42,65 @@ function getOrInitState(tabId) {
   if (!tabState.has(key)) {
     tabState.set(key, {
       outputLabel: null,
+      outputShort: null,
       mirrorLabel: null,
+      mirrorShort: null,
       volume: 1.0,
       muted: false,
       labelsUnlocked: false,
+      outputError: null,
+      frameError: null,
       mirrorError: null,
     });
   }
   return tabState.get(key);
 }
 
-chrome.runtime.onMessage.addListener((msg, sender) => {
-  if (msg?.type === "sesyol_tab_status" && sender.tab?.id != null) {
-    const prev = getOrInitState(sender.tab.id);
-    Object.assign(prev, msg.status || {});
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  const tabId = sender.tab?.id;
+  if (tabId == null) return;
+
+  if (msg?.type === "sesyol_hello") {
+    ready.then(() => sendResponse(savedPart(getOrInitState(tabId))));
+    return true;
+  }
+
+  if (msg?.type === "sesyol_tab_status") {
+    ready.then(() => {
+      const st = getOrInitState(tabId);
+      const status = msg.status || {};
+      if (sender.frameId === 0) {
+        Object.assign(st, status, { frameError: null });
+        persist();
+      } else if (status.hasMedia) {
+        // Reklam çerçeveleri ana sayfanın durumunu ezmesin; yalnızca oynatıcı hatası alınır
+        st.frameError = status.outputError ? "Gömülü oynatıcıya bu sayfadan çıkış seçilemiyor" : null;
+      }
+    });
   }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  tabState.delete(String(tabId));
+  ready.then(() => {
+    tabState.delete(String(tabId));
+    persist();
+  });
+});
+
+// Eklenti yüklenirken zaten açık olan sekmeler: sayfayı yenilemeye gerek kalmasın
+chrome.runtime.onInstalled.addListener(async () => {
+  for (const tab of await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] })) {
+    const target = { tabId: tab.id, allFrames: true };
+    chrome.scripting
+      .executeScript({ target, files: ["page-audio.js"], world: "MAIN" })
+      .then(() => chrome.scripting.executeScript({ target, files: ["content.js"] }))
+      .catch(() => {});
+  }
 });
 
 async function queryTabStatus(tabId) {
   try {
-    const res = await chrome.tabs.sendMessage(tabId, { type: "get_status" });
+    const res = await chrome.tabs.sendMessage(tabId, { type: "get_status" }, { frameId: 0 });
     if (res) {
       const prev = getOrInitState(tabId);
       Object.assign(prev, res);
@@ -64,10 +117,17 @@ async function applyCommand(cmd) {
   if (!Number.isFinite(tabId)) return;
 
   const st = getOrInitState(tabId);
+  if (cmd.type === "unlock_labels") {
+    // Kullanıcının cevabını bekleme; diğer sekmelerin komutları takılmasın
+    chrome.tabs.sendMessage(tabId, cmd, { frameId: 0 }).catch(() => {});
+    return;
+  }
   if (cmd.type === "set_output") {
     st.outputLabel = cmd.device_label || null;
+    st.outputShort = cmd.device_short || null;
   } else if (cmd.type === "set_mirror") {
     st.mirrorLabel = cmd.device_label || null;
+    st.mirrorShort = cmd.device_short || null;
     st.mirrorError = null;
   } else if (cmd.type === "set_volume") {
     st.volume = cmd.volume;
@@ -76,10 +136,10 @@ async function applyCommand(cmd) {
     await chrome.tabs.update(tabId, { muted: Boolean(cmd.muted) }).catch(() => {});
   }
 
+  persist();
+
   try {
-    const res = await chrome.tabs.sendMessage(tabId, cmd);
-    if (res?.labelsUnlocked != null) st.labelsUnlocked = res.labelsUnlocked;
-    if (res?.mirrorError !== undefined) st.mirrorError = res.mirrorError;
+    await chrome.tabs.sendMessage(tabId, cmd); // sonuç sesyol_tab_status ile gelir
   } catch {
     // Tab may have navigated or doesn't allow scripts
   }
@@ -87,6 +147,7 @@ async function applyCommand(cmd) {
 
 async function syncLoop() {
   const browser = detectBrowserName();
+  await ready;
   try {
     const allTabs = await chrome.tabs.query({});
     const payloadTabs = [];
@@ -118,7 +179,8 @@ async function syncLoop() {
         output_label: st.outputLabel || null,
         mirror_label: st.mirrorLabel || null,
         labels_unlocked: Boolean(st.labelsUnlocked),
-        mirror_error: st.mirrorError || null,
+        // Masaüstü uygulamasında tek hata alanı var
+        mirror_error: st.outputError || st.frameError || st.mirrorError || null,
       });
     }
 
